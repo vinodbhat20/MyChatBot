@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Doctors Assistant — Architecture & Flow Documentation</title>
+<style>
+  body { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 13px; color: #1a1a1a; margin: 40px 60px; line-height: 1.6; }
+  h1 { font-size: 24px; color: #1a3a5c; border-bottom: 3px solid #1a3a5c; padding-bottom: 8px; margin-top: 32px; }
+  h2 { font-size: 18px; color: #1a3a5c; border-bottom: 1px solid #aac; padding-bottom: 4px; margin-top: 28px; }
+  h3 { font-size: 15px; color: #2c5f8a; margin-top: 20px; }
+  h4 { font-size: 13px; color: #444; margin-top: 14px; }
+  code { background: #f0f4f8; padding: 1px 5px; border-radius: 3px; font-family: 'Courier New', monospace; font-size: 12px; color: #c0392b; }
+  pre { background: #f4f6f9; border: 1px solid #d0d7e2; border-radius: 6px; padding: 14px 18px; font-size: 11.5px; overflow-x: auto; line-height: 1.5; font-family: 'Courier New', monospace; white-space: pre-wrap; color: #1a1a1a; }
+  table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 12px; }
+  th { background: #1a3a5c; color: #fff; padding: 8px 12px; text-align: left; }
+  td { padding: 7px 12px; border: 1px solid #d0d7e2; vertical-align: top; }
+  tr:nth-child(even) td { background: #f7f9fc; }
+  .subtitle { font-size: 14px; color: #666; margin-top: -10px; margin-bottom: 30px; }
+  .badge { display: inline-block; background: #1a3a5c; color: #fff; font-size: 10px; padding: 2px 7px; border-radius: 10px; margin-left: 6px; vertical-align: middle; }
+  .section-rule { border: none; border-top: 1px solid #ccd; margin: 30px 0; }
+  .highlight-box { background: #eef3f9; border-left: 4px solid #1a3a5c; padding: 10px 16px; margin: 14px 0; border-radius: 0 6px 6px 0; }
+  .pdf-btn { position: fixed; top: 18px; right: 30px; background: #1a3a5c; color: #fff; border: none; padding: 9px 20px; font-size: 13px; border-radius: 6px; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,0.18); z-index: 1000; }
+  .pdf-btn:hover { background: #2c5f8a; }
+  @media print { .pdf-btn { display: none; } body { margin: 20px 40px; } }
+</style>
+</head>
+<body>
+<button class="pdf-btn" onclick="window.print()">⬇ Download as PDF</button>
+
+<h1>Doctors Assistant</h1>
+<p class="subtitle">Architecture, Flow &amp; Class/Method Responsibility Documentation</p>
+
+<hr class="section-rule">
+
+<h2>1. Project Structure</h2>
+<pre>
+doctors_assistant/
+├── config.py                  # Configuration &amp; environment settings
+├── main.py                    # CLI entry point
+├── requirements.txt           # Python dependencies
+├── .env                       # Secrets (API key, DB password)
+├── db/
+│   ├── connection.py          # PostgreSQL connection &amp; query execution
+│   ├── history_manager.py     # Conversation session persistence
+│   ├── schema.sql             # Database schema definition
+│   └── seed.sql               # Seed data (doctors, schedules, specialties)
+├── functions/
+│   ├── definitions.py         # OpenAI tool schemas
+│   └── handlers.py            # Tool execution logic (business logic)
+└── utils/
+    ├── chat_manager.py        # Main conversation orchestrator
+    └── token_utils.py         # Token counting &amp; memory management
+</pre>
+
+<hr class="section-rule">
+
+<h2>2. Configuration — <code>config.py</code></h2>
+<table>
+  <tr><th>Variable</th><th>Purpose</th><th>Default</th></tr>
+  <tr><td><code>OPENAI_API_KEY</code></td><td>OpenAI API authentication</td><td>from <code>.env</code></td></tr>
+  <tr><td><code>OPENAI_MODEL</code></td><td>LLM model identifier</td><td><code>gpt-4o-mini</code></td></tr>
+  <tr><td><code>DB_HOST / DB_PORT</code></td><td>PostgreSQL server address</td><td><code>localhost:5432</code></td></tr>
+  <tr><td><code>DB_NAME / DB_USER / DB_PASSWORD</code></td><td>Database credentials</td><td>from <code>.env</code></td></tr>
+  <tr><td><code>MAX_CONTEXT_TOKENS</code></td><td>Token limit before summarization triggers</td><td><code>6000</code></td></tr>
+  <tr><td><code>SUMMARY_KEEP_MESSAGES</code></td><td>Recent messages to keep verbatim after trim</td><td><code>8</code></td></tr>
+  <tr><td><code>CLINIC_NAME</code></td><td>Shown in the greeting banner</td><td><code>Super Clinic</code></td></tr>
+  <tr><td><code>SYSTEM_PROMPT</code></td><td>LLM persona: professional clinic receptionist instructions</td><td>(multi-line)</td></tr>
+</table>
+
+<hr class="section-rule">
+
+<h2>3. Database Schema</h2>
+
+<h3>Tables Overview</h3>
+<table>
+  <tr><th>Table</th><th>Purpose</th></tr>
+  <tr><td><code>specialties</code></td><td>Medical specialty catalog (id, name)</td></tr>
+  <tr><td><code>doctors</code></td><td>Doctor info linked to specialty (id, name, specialty_id, phone)</td></tr>
+  <tr><td><code>doctor_schedules</code></td><td>Working hours per doctor per day-of-week (start_time, end_time, slot_duration_min)</td></tr>
+  <tr><td><code>appointments</code></td><td>Booked appointment records with patient info and slot times</td></tr>
+  <tr><td><code>conversation_sessions</code></td><td>Session lifecycle + rolling LLM summary</td></tr>
+  <tr><td><code>conversation_messages</code></td><td>Per-message history with token count</td></tr>
+</table>
+
+<h3>Seeded Doctors &amp; Specialties</h3>
+<table>
+  <tr><th>Doctor</th><th>Specialty</th><th>Working Days</th><th>Hours</th></tr>
+  <tr><td>Dr. Anil Sharma</td><td>General Medicine</td><td>Mon–Fri</td><td>09:00–17:00</td></tr>
+  <tr><td>Dr. Priya Nair</td><td>General Medicine</td><td>Mon–Sat</td><td>10:00–16:00</td></tr>
+  <tr><td>Dr. Rajesh Kumar</td><td>Orthopedics</td><td>Mon–Fri</td><td>08:00–14:00</td></tr>
+  <tr><td>Dr. Meena Iyer</td><td>Orthopedics</td><td>Mon, Wed, Fri</td><td>09:00–15:00</td></tr>
+  <tr><td>Dr. Suresh Reddy</td><td>Pediatrics</td><td>Mon–Sat</td><td>09:00–13:00</td></tr>
+  <tr><td>Dr. Kavitha Menon</td><td>Cardiology</td><td>Tue, Thu, Sat</td><td>10:00–16:00</td></tr>
+  <tr><td>Dr. Arvind Patel</td><td>ENT</td><td>Mon–Fri</td><td>11:00–18:00</td></tr>
+  <tr><td>Dr. Deepa Krishnan</td><td>Ophthalmology</td><td>Mon, Wed, Fri</td><td>08:30–14:30</td></tr>
+</table>
+<p>All doctors operate in 30-minute appointment slots.</p>
+
+<hr class="section-rule">
+
+<h2>4. Module: <code>main.py</code> — CLI Entry Point</h2>
+
+<h3><code>main()</code></h3>
+<div class="highlight-box">Orchestrates the entire CLI conversation lifecycle.</div>
+<ol>
+  <li>Validates <code>OPENAI_API_KEY</code> is set — exits if missing</li>
+  <li>Displays clinic welcome banner</li>
+  <li>Creates <code>ChatManager</code> instance (starts DB session)</li>
+  <li>Sends initial prompt <em>"Caller connected"</em> → LLM generates greeting</li>
+  <li>Loops: reads user input → calls <code>chat.send_message()</code> → prints reply</li>
+  <li>On <code>quit</code> / <code>exit</code>: sends goodbye → <code>end_session()</code></li>
+  <li>Handles <code>EOF</code> and <code>KeyboardInterrupt</code> gracefully</li>
+</ol>
+
+<hr class="section-rule">
+
+<h2>5. Module: <code>db/connection.py</code> — Database Layer</h2>
+
+<h3><code>get_connection()</code></h3>
+<p>Creates and returns a new <code>psycopg2</code> connection using <code>RealDictCursor</code> so rows are returned as dicts instead of tuples.</p>
+
+<h3><code>execute_query(query, params=None, fetch=True)</code></h3>
+<div class="highlight-box">Central gateway for all database operations.</div>
+<table>
+  <tr><th>Parameter</th><th>Type</th><th>Purpose</th></tr>
+  <tr><td><code>query</code></td><td>str</td><td>SQL statement with <code>%s</code> placeholders</td></tr>
+  <tr><td><code>params</code></td><td>tuple</td><td>Values for safe parameterization (prevents SQL injection)</td></tr>
+  <tr><td><code>fetch</code></td><td>bool</td><td>If True: returns <code>list[dict]</code>; if False (INSERT/UPDATE/DELETE): returns None</td></tr>
+</table>
+<p>Commits on success, rolls back on exception, always closes connection in <code>finally</code>.</p>
+
+<h3><code>init_db()</code></h3>
+<p>Reads <code>schema.sql</code> and <code>seed.sql</code> from disk, executes both to initialize the database. Run once via <code>python db/connection.py</code>.</p>
+
+<hr class="section-rule">
+
+<h2>6. Module: <code>db/history_manager.py</code> — Conversation Persistence</h2>
+
+<table>
+  <tr><th>Function</th><th>Responsibility</th></tr>
+  <tr><td><code>create_session()</code></td><td>Inserts a new session row, returns auto-generated <code>session_id</code></td></tr>
+  <tr><td><code>close_session(session_id)</code></td><td>Sets <code>ended_at = NOW()</code> to mark session complete</td></tr>
+  <tr><td><code>save_message(session_id, role, content, token_count)</code></td><td>Persists a single message with its role and token count</td></tr>
+  <tr><td><code>update_session_summary(session_id, summary)</code></td><td>Stores rolling LLM-generated summary in the session row</td></tr>
+  <tr><td><code>get_session_messages(session_id)</code></td><td>Returns all messages for a session ordered by <code>created_at</code></td></tr>
+</table>
+
+<hr class="section-rule">
+
+<h2>7. Module: <code>functions/definitions.py</code> — OpenAI Tool Schemas</h2>
+
+<p>Defines 5 tools the LLM can choose to call during a conversation:</p>
+
+<table>
+  <tr><th>Tool Name</th><th>Required Parameters</th><th>When the LLM Uses It</th></tr>
+  <tr><td><code>get_doctors_by_specialty</code></td><td><code>specialty</code> (string)</td><td>Caller describes symptoms or asks for a specialist type</td></tr>
+  <tr><td><code>get_doctor_by_name</code></td><td><code>doctor_name</code> (string)</td><td>Caller requests a specific doctor by name</td></tr>
+  <tr><td><code>check_availability</code></td><td><code>doctor_id, date, time</code></td><td>Verify if a requested slot is free before offering it</td></tr>
+  <tr><td><code>get_next_available_slot</code></td><td><code>doctor_id, date</code></td><td>Find next free slot when requested slot is unavailable (searches 7 days)</td></tr>
+  <tr><td><code>book_appointment</code></td><td><code>doctor_id, date, time, patient_name, patient_phone</code></td><td>Finalize booking after patient confirms</td></tr>
+</table>
+
+<hr class="section-rule">
+
+<h2>8. Module: <code>functions/handlers.py</code> — Business Logic</h2>
+
+<h3>Helper Functions</h3>
+<table>
+  <tr><th>Function</th><th>Responsibility</th></tr>
+  <tr><td><code>_day_of_week(d)</code></td><td>Returns 0=Mon … 6=Sun from a <code>date</code> object (matches DB <code>day_of_week</code> column)</td></tr>
+  <tr><td><code>_generate_slots(start, end, duration_min)</code></td><td>Generates all valid appointment start times for a day given working hours and slot length</td></tr>
+</table>
+
+<h3>Handler Functions</h3>
+
+<h4><code>get_doctors_by_specialty(specialty)</code></h4>
+<p>Case-insensitive LIKE query joining <code>doctors</code> + <code>specialties</code>. Returns JSON with <code>found</code> flag and list of doctors.</p>
+
+<h4><code>get_doctor_by_name(doctor_name)</code></h4>
+<p>Strips "Dr." prefix from input, performs partial case-insensitive name match. Returns JSON with matching doctors.</p>
+
+<h4><code>check_availability(doctor_id, date, time)</code></h4>
+<p>Validation steps:</p>
+<ol>
+  <li>Parse date (YYYY-MM-DD) and time (HH:MM)</li>
+  <li>Determine day of week</li>
+  <li>Query <code>doctor_schedules</code> — confirm doctor works that day</li>
+  <li>Verify requested time falls on a valid slot boundary within working hours</li>
+  <li>Query <code>appointments</code> — confirm slot is not already booked</li>
+</ol>
+<p>Returns JSON with <code>available: true/false</code> and <code>reason</code> on failure.</p>
+
+<h4><code>get_next_available_slot(doctor_id, date)</code></h4>
+<p>Algorithm:</p>
+<ol>
+  <li>Iterate up to 7 days starting from <code>date</code></li>
+  <li>For each day: check doctor's schedule exists → generate all slots → query booked slots → skip past times (if today)</li>
+  <li>Return first free slot found as JSON with day name and times</li>
+</ol>
+
+<h4><code>book_appointment(doctor_id, date, time, patient_name, patient_phone)</code></h4>
+<ol>
+  <li>Parse date and time</li>
+  <li>Lookup slot duration from <code>doctor_schedules</code></li>
+  <li>Calculate <code>end_time = start_time + duration</code></li>
+  <li>INSERT into <code>appointments</code> table</li>
+  <li>Return confirmation JSON with doctor name, patient, date, day, times</li>
+  <li>Catches duplicate key constraint (slot already taken)</li>
+</ol>
+
+<h4><code>dispatch(function_name, arguments)</code></h4>
+<p>Routes all tool calls through a <code>FUNCTION_MAP</code> dict. Single point of entry for all tool execution — easy to extend.</p>
+
+<hr class="section-rule">
+
+<h2>9. Module: <code>utils/token_utils.py</code> — Token Counting</h2>
+
+<table>
+  <tr><th>Function</th><th>Responsibility</th></tr>
+  <tr><td><code>_get_encoder()</code></td><td>Lazy-loads and caches <code>tiktoken</code> encoder (<code>o200k_base</code> for gpt-4o models)</td></tr>
+  <tr><td><code>_rough_count(text)</code></td><td>Fallback estimation: <code>len(text) // 4</code> tokens (minimum 1)</td></tr>
+  <tr><td><code>count_text_tokens(text)</code></td><td>Accurate token count for a plain string; falls back to rough estimate if tiktoken unavailable</td></tr>
+  <tr><td><code>count_messages_tokens(messages)</code></td><td>Estimates total tokens for full message list including ChatML overhead (4 tokens/message + tool call JSON accounting)</td></tr>
+</table>
+
+<hr class="section-rule">
+
+<h2>10. Module: <code>utils/chat_manager.py</code> — Conversation Orchestrator</h2>
+
+<h3>Class: <code>ChatManager</code></h3>
+
+<h4><code>__init__()</code></h4>
+<ul>
+  <li>Creates <code>openai.OpenAI</code> client</li>
+  <li>Initializes <code>self.messages = [system_prompt]</code></li>
+  <li>Calls <code>create_session()</code> → stores <code>self.session_id</code></li>
+</ul>
+
+<h4><code>_today_context()</code></h4>
+<p>Returns a formatted string like <code>[Current date: Monday, April 04, 2026 | Current time: 02:30 PM]</code>. Prepended to every user message so the LLM has real-time temporal awareness without needing separate tool calls.</p>
+
+<h4><code>_summarise_messages(messages)</code></h4>
+<p>Sends old conversation messages to OpenAI with a summarization system prompt. Instructs the LLM to preserve: patient name/phone, doctor name/specialty, appointment date/time, symptoms, and preferences. Returns a concise text summary.</p>
+
+<h4><code>_trim_and_summarise()</code></h4>
+<div class="highlight-box">
+  <strong>Trigger:</strong> <code>_token_count() &gt; MAX_CONTEXT_TOKENS</code>
+</div>
+<ol>
+  <li>Separate system message from conversation history</li>
+  <li>If history ≤ SUMMARY_KEEP_MESSAGES: skip (nothing to trim)</li>
+  <li>Identify old messages (all except last 8)</li>
+  <li>Summarize old messages via <code>_summarise_messages()</code></li>
+  <li>Persist summary to DB via <code>update_session_summary()</code></li>
+  <li>Rebuild <code>self.messages</code> = [system_msg, summary_block, ...last 8 messages]</li>
+  <li>Logs new (reduced) token count</li>
+</ol>
+
+<h4><code>send_message(user_input)</code></h4>
+<div class="highlight-box">Core method — called for every user turn.</div>
+<ol>
+  <li>Prepend <code>_today_context()</code> to user input</li>
+  <li>Append user message to <code>self.messages</code></li>
+  <li>Save clean user input to DB via <code>save_message(role='user')</code></li>
+  <li>If over token budget → <code>_trim_and_summarise()</code></li>
+  <li><strong>Loop:</strong>
+    <ul>
+      <li>Call OpenAI API with <code>self.messages</code> + tool definitions + <code>tool_choice="auto"</code></li>
+      <li>If <code>response.tool_calls</code> present:
+        <ul>
+          <li>Append assistant message to history</li>
+          <li>For each tool call: parse name + args → <code>dispatch()</code> → append tool result</li>
+          <li>Continue loop (send tool results back to LLM)</li>
+        </ul>
+      </li>
+      <li>If plain text response:
+        <ul>
+          <li>Append to <code>self.messages</code></li>
+          <li>Save to DB via <code>save_message(role='assistant')</code></li>
+          <li>Return reply string → break loop</li>
+        </ul>
+      </li>
+    </ul>
+  </li>
+</ol>
+
+<h4><code>end_session()</code></h4>
+<p>Calls <code>close_session(self.session_id)</code> to stamp <code>ended_at</code> in the database.</p>
+
+<hr class="section-rule">
+
+<h2>11. Full Conversation Flow</h2>
+
+<pre>
+User starts CLI (main.py)
+       │
+       ▼
+main() ──► ChatManager.__init__()
+              ├─ OpenAI client created
+              ├─ messages = [system_prompt]
+              └─ create_session() → session_id stored in DB
+       │
+       ▼
+send_message("Caller connected") → LLM returns greeting
+       │
+       ▼ ─────────────── CONVERSATION LOOP ──────────────────────
+       │
+User types input (e.g. "I have knee pain")
+       │
+       ▼
+send_message(user_input)
+  1. Inject date/time context into message
+  2. Append to self.messages
+  3. save_message(role='user') → DB
+  4. Token check:
+       if count > MAX_CONTEXT_TOKENS:
+         _trim_and_summarise()
+         → summarize old messages via LLM
+         → persist summary to DB
+         → rebuild messages list (system + summary + last 8)
+  5. Call OpenAI API (messages + 5 tool definitions)
+       │
+       ├─── LLM calls tool? ──────────────────────────────────────►
+       │    YES → tool_calls populated                              │
+       │    Append assistant message to history                     │
+       │    For each tool_call:                                     │
+       │      parse name + JSON args                                │
+       │      dispatch(name, args)                                  │
+       │         └─► handler() queries PostgreSQL                   │
+       │               returns JSON result                          │
+       │      append {role:"tool", content:json} to messages        │
+       │    Loop back to API call ◄───────────────────────────────◄
+       │
+       └─── LLM returns plain text? ──────────────────────────────►
+            YES → append to messages                                │
+            save_message(role='assistant') → DB                     │
+            return reply string to CLI → print to user              │
+       │
+       ▼
+Repeat until user types "quit" or "exit"
+       │
+       ▼
+send_message("Goodbye") → final farewell
+end_session() → close_session(session_id) → ended_at set in DB
+</pre>
+
+<hr class="section-rule">
+
+<h2>12. Tool Execution Detail Flow</h2>
+
+<pre>
+OpenAI response contains tool_calls
+          │
+          ▼
+For each tool_call:
+  function.name  = "check_availability"
+  function.arguments = '{"doctor_id": 3, "date": "2026-04-07", "time": "10:00"}'
+          │
+          ▼
+dispatch("check_availability", {doctor_id:3, date:"2026-04-07", time:"10:00"})
+          │
+          ▼
+FUNCTION_MAP["check_availability"](**args)
+          │
+          ├─ parse date → day_of_week = Tuesday
+          ├─ query doctor_schedules WHERE doctor_id=3 AND day_of_week=1
+          ├─ generate valid slots: [08:00, 08:30, 09:00, ..., 13:30]
+          ├─ verify 10:00 is in valid slots ✓
+          ├─ query appointments WHERE doctor_id=3 AND date=2026-04-07 AND start_time=10:00
+          └─ no row found → slot is available
+          │
+          ▼
+return '{"available": true, "doctor_id": 3, "date": "2026-04-07",
+          "start_time": "10:00", "end_time": "10:30"}'
+          │
+          ▼
+Append {role: "tool", tool_call_id: "...", content: json} to messages
+          │
+          ▼
+Loop → send updated messages to OpenAI
+LLM interprets result → tells caller "10:00 AM is available with Dr. Rajesh Kumar"
+</pre>
+
+<hr class="section-rule">
+
+<h2>13. Database Query Flow</h2>
+
+<pre>
+Handler calls execute_query(sql, params, fetch=True)
+          │
+          ▼
+get_connection() → psycopg2.connect(**DB_CONFIG)
+  cursor_factory = RealDictCursor
+          │
+          ▼
+cur.execute(sql, params)   ← parameters safely escaped (no SQL injection)
+          │
+          ├─ fetch=True  → results = cur.fetchall() → list[dict]
+          └─ fetch=False → INSERT/UPDATE/DELETE      → returns None
+          │
+          ▼
+conn.commit()   (success path)
+OR
+conn.rollback() (exception path) → re-raise exception
+          │
+          ▼
+conn.close()  (always, in finally block)
+</pre>
+
+<hr class="section-rule">
+
+<h2>14. Memory Management Flow</h2>
+
+<pre>
+After each user message, token_count() is evaluated:
+
+NORMAL (count ≤ 6000 tokens):
+  [system_prompt] [msg1] [msg2] ... [msgN]
+  → Send as-is to OpenAI
+
+OVER BUDGET (count > 6000 tokens):
+  History = [msg1 ... msg42] [msg43 ... msg50]  ← 50 messages total
+                 ↑                    ↑
+              old_msgs           last 8 (kept verbatim)
+
+  old_msgs → _summarise_messages() → LLM generates summary text
+  summary → update_session_summary(session_id, summary) → DB
+
+  Rebuild messages:
+  [system_prompt] [summary_block] [msg43] [msg44] ... [msg50]
+                       ↑
+              {role:"user", content:"Previous conversation summary: ..."}
+
+  Result: compact context, full recent context, critical info preserved
+</pre>
+
+<hr class="section-rule">
+
+<h2>15. Key Design Patterns</h2>
+
+<table>
+  <tr><th>Pattern</th><th>Implementation</th><th>Benefit</th></tr>
+  <tr><td>Function Calling</td><td>LLM autonomously decides when to call tools; handlers return JSON the LLM interprets</td><td>No hard-coded booking logic; LLM reasons over real DB data</td></tr>
+  <tr><td>Rolling Memory</td><td>Token budget enforced; old messages summarized, recent kept verbatim</td><td>Unlimited conversation length without losing context</td></tr>
+  <tr><td>Single Query Gateway</td><td>All DB access via <code>execute_query()</code> with parameterized queries</td><td>No SQL injection; consistent transaction management</td></tr>
+  <tr><td>Tool Dispatch Map</td><td><code>FUNCTION_MAP</code> dict maps tool names to handler functions</td><td>O(1) routing; trivial to add new tools</td></tr>
+  <tr><td>Date Injection</td><td>Current datetime prepended to every user message</td><td>LLM always knows today's date without needing a tool call</td></tr>
+  <tr><td>Session Persistence</td><td>Every message stored with token count; summary persisted on trim</td><td>Full audit trail; summary survives for future reference</td></tr>
+</table>
+
+<hr class="section-rule">
+<p style="color:#888; font-size:11px; text-align:center;">Generated by Claude Code &nbsp;|&nbsp; Doctors Assistant Project &nbsp;|&nbsp; 2026</p>
+</body>
+</html>
